@@ -141,7 +141,7 @@
   let mode = MODES[1], opp = 'human', bot = BOTS[0], sidePick = 'w', humanColor = 'w', flip = false;
   let thinking = false, botToken = 0, started = false;
   let times = { w: 0, b: 0 }, tick = null, lastTs = 0, over = false;
-  let selected = null, legal = [], lastMove = null, premove = null, viewPly = null, manualFlip = false;
+  let selected = null, legal = [], lastMove = null, premove = null, viewPly = null, manualFlip = false, marks = { c: [], a: [] };
 
   function who(c) { return opp === 'bot' ? (c === humanColor ? 'You' : bot.name) : (c === 'w' ? 'White' : 'Black'); }
   function wins(c) { const w = who(c); return w + (w === 'You' ? ' win.' : ' wins.'); }
@@ -187,7 +187,7 @@
 
   function startGame() {
     botToken++; thinking = false;
-    game.reset(); selected = null; legal = []; lastMove = null; over = false; premove = null; viewPly = null; manualFlip = false;
+    game.reset(); selected = null; legal = []; lastMove = null; over = false; premove = null; viewPly = null; manualFlip = false; marks = { c: [], a: [] };
     humanColor = opp === 'bot' ? (sidePick === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : sidePick) : 'w';
     flip = opp === 'bot' && humanColor === 'b';
     times = { w: mode.time * 1000, b: mode.time * 1000 };
@@ -279,7 +279,7 @@
     for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
       const r = fl ? 7 - i : i, c = fl ? 7 - j : j;
       const sq = files[c] + (8 - r), p = board[r][c], el = document.createElement('div');
-      el.className = 'sq ' + ((r + c) % 2 ? 'd' : 'l');
+      el.className = 'sq ' + ((r + c) % 2 ? 'd' : 'l'); el.dataset.sq = sq;
       if (sq === selected) el.classList.add('sel');
       if (!view && premove && (sq === premove.from || sq === premove.to)) el.classList.add('pre');
       if (lm && (sq === lm.from || sq === lm.to)) el.classList.add('last');
@@ -292,8 +292,38 @@
       el.addEventListener('click', () => onSquare(sq));
       b.appendChild(el);
     }
-    info(); renderClocks();
+    drawArrows(!view); info(); renderClocks();
   }
+
+  /* ----- arrows: red for your premove, green for the ones you draw (right-click and drag) ----- */
+  function ctr(sq) { const c = files.indexOf(sq[0]), r = 8 - +sq[1], f = flip !== manualFlip; return [(f ? 7 - c : c) + 0.5, (f ? 7 - r : r) + 0.5]; }
+  function arrowSvg(from, to, col, w, op) {
+    const [x1, y1] = ctr(from), [x2, y2] = ctr(to), dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+    const hd = 0.42, tipx = x2 - ux * 0.08, tipy = y2 - uy * 0.08, bx = tipx - ux * hd, by = tipy - uy * hd, px = -uy * hd * 0.55, py = ux * hd * 0.55;
+    return `<line x1="${x1 + ux * 0.25}" y1="${y1 + uy * 0.25}" x2="${bx}" y2="${by}" stroke="${col}" stroke-width="${w}" stroke-linecap="round" opacity="${op}"/><polygon points="${tipx},${tipy} ${bx + px},${by + py} ${bx - px},${by - py}" fill="${col}" opacity="${op}"/>`;
+  }
+  function drawArrows(show) {
+    const svg = $('boardArrows'); if (!svg) return;
+    let h = '';
+    if (show) {
+      marks.c.forEach(q => { const [x, y] = ctr(q); h += `<circle cx="${x}" cy="${y}" r="0.44" fill="none" stroke="#3fae7c" stroke-width="0.09" opacity="0.85"/>`; });
+      marks.a.forEach(a => { h += arrowSvg(a.slice(0, 2), a.slice(2), '#3fae7c', 0.16, 0.78); });
+      if (premove) h += arrowSvg(premove.from, premove.to, '#e03a4e', 0.2, 0.88);
+    }
+    svg.innerHTML = h;
+  }
+  let rcFrom = null;
+  const sqAt = (x, y) => { const el = document.elementFromPoint(x, y), q = el && el.closest ? el.closest('.sq') : null; return q ? q.dataset.sq : null; };
+  $('board').addEventListener('contextmenu', e => e.preventDefault());
+  $('board').addEventListener('pointerdown', e => { if (e.button === 2) { e.preventDefault(); rcFrom = sqAt(e.clientX, e.clientY); } });
+  window.addEventListener('pointerup', e => {
+    if (e.button !== 2 || !rcFrom) return;
+    const to = sqAt(e.clientX, e.clientY), from = rcFrom; rcFrom = null;
+    if (!to) return;
+    if (from === to) { const i = marks.c.indexOf(from); if (i < 0) marks.c.push(from); else marks.c.splice(i, 1); }
+    else { const k = from + to, i = marks.a.indexOf(k); if (i < 0) marks.a.push(k); else marks.a.splice(i, 1); }
+    drawArrows(viewPly === null);
+  });
 
   /* ----- premove (against the computer): queue your next move while it thinks ----- */
   function premoveTargets(sq) {
@@ -330,6 +360,7 @@
   }
 
   function onSquare(sq) {
+    if (marks.c.length || marks.a.length) { marks = { c: [], a: [] }; drawArrows(viewPly === null); }
     if (viewPly !== null) { goPly(game.history().length); return; }
     if (over) return;
     if (opp === 'bot' && (thinking || game.turn() !== humanColor)) { premoveClick(sq); return; }
@@ -350,7 +381,9 @@
 
   function after(m, mover) {
     if (mode.time && game.history().length > 1) times[mover] += mode.inc * 1000;
-    lastMove = { from: m.from, to: m.to }; selected = null; legal = [];
+    const keep = opp === 'bot' && mover !== humanColor ? selected : null;
+    lastMove = { from: m.from, to: m.to }; selected = null; legal = []; marks = { c: [], a: [] };
+    if (keep) { const kp = game.get(keep); if (kp && kp.color === humanColor) { selected = keep; legal = game.moves({ square: keep, verbose: true }); } }
     lastTs = Date.now();
     render(); saveGame();
     if (game.in_checkmate()) finish('Checkmate', wins(mover), mover);
@@ -392,7 +425,7 @@
     $('barBlack').classList.toggle('turn', t === 'b' && !over);
     let s;
     if (over) s = $('overTitle').textContent + ' · ' + $('overMsg').textContent;
-    else if (opp === 'bot') s = t === humanColor ? 'Your turn' : bot.name + ' is thinking...';
+    else if (opp === 'bot') s = t === humanColor ? 'Your turn' : bot.name + ' is thinking...' + (premove ? ' \u00b7 premove ready' : '');
     else s = (t === 'w' ? "White's" : "Black's") + ' turn';
     if (!over && game.in_check()) s += ' · check!';
     if (viewPly !== null && viewPly < game.history().length) s = 'Viewing move ' + viewPly + ' of ' + game.history().length;
@@ -413,6 +446,7 @@
     if (opp !== 'bot' || over || game.turn() === humanColor) return;
     thinking = true;
     const tok = ++botToken;
+    const wait = mode.time && mode.time <= 60 ? 450 + Math.random() * 450 : mode.time && mode.time <= 180 ? 800 + Math.random() * 900 : 1100 + Math.random() * 1300;
     info();
     setTimeout(() => {
       if (tok !== botToken || over) return;
@@ -424,7 +458,7 @@
       let m = mv && game.move({ from: mv.from, to: mv.to, promotion: mv.promotion || 'q' });
       if (!m) { const all = game.moves(); m = all.length ? game.move(all[Math.floor(Math.random() * all.length)]) : null; }
       if (m) after(m, mover);
-    }, 450 + Math.random() * 450);
+    }, wait);
   }
 
   /* ----- look back through the moves, flip the board ----- */
